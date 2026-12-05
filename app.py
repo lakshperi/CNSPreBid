@@ -524,9 +524,9 @@ def admin_page(conn, user: User) -> None:
             st.info("No items yet. Sync photos from Google Drive first.")
         else:
             st.info(
-                "Edit **Mode** (`Bid` or `Reserve`), **Initial $**, **Published**, or **Name** "
-                "in the table — changes save when you leave the cell. "
-                "Reserve items cannot be bid on. Initial $ locks after the first bid."
+                "Check **Reserve only** to let users reserve (no bidding). "
+                "Edit **Initial $**, **Published**, or **Name** in the table — saves when you leave the cell. "
+                "**Already reserved** is status only (not editable). Initial $ locks after the first bid."
             )
             show = st.radio(
                 "Show",
@@ -547,14 +547,14 @@ def admin_page(conn, user: User) -> None:
                 rows.append(
                     {
                         "Item": item["item_id"],
-                        "Mode": bidding.item_mode(item),
+                        "Reserve only": bidding.item_mode(item) == "Reserve",
                         "Initial $": float(item["initial_bid_amount"] or 0.0),
                         "Published": bool(item["published"]),
                         "Name": item["name"],
                         "Status": item["status"],
                         "Highest": float(s["highest_bid"]) if s["highest_bid"] is not None else None,
                         "Bids": bid_count,
-                        "Reserved": bool(s.get("is_reserved")),
+                        "Already reserved": bool(s.get("is_reserved")),
                         "Amount editable": bid_count == 0,
                     }
                 )
@@ -565,15 +565,21 @@ def admin_page(conn, user: User) -> None:
                 use_container_width=True,
                 hide_index=True,
                 num_rows="fixed",
-                disabled=["Item", "Status", "Highest", "Bids", "Reserved", "Amount editable"],
+                disabled=[
+                    "Item",
+                    "Status",
+                    "Highest",
+                    "Bids",
+                    "Already reserved",
+                    "Amount editable",
+                ],
                 column_config={
                     "Item": st.column_config.TextColumn("Item", width="medium"),
-                    "Mode": st.column_config.SelectboxColumn(
-                        "Mode",
-                        help="Bid = auction. Reserve = first-come reservation, no bidding.",
-                        options=["Bid", "Reserve"],
-                        required=True,
+                    "Reserve only": st.column_config.CheckboxColumn(
+                        "Reserve only",
+                        help="Checked = users reserve (no bidding). Unchecked = normal bidding.",
                         width="small",
+                        default=False,
                     ),
                     "Initial $": st.column_config.NumberColumn(
                         "Initial $",
@@ -593,14 +599,18 @@ def admin_page(conn, user: User) -> None:
                     "Status": st.column_config.TextColumn("Status", width="small"),
                     "Highest": st.column_config.NumberColumn("Highest", format="%.2f", width="small"),
                     "Bids": st.column_config.NumberColumn("Bids", width="small"),
-                    "Reserved": st.column_config.CheckboxColumn("Reserved", width="small"),
+                    "Already reserved": st.column_config.CheckboxColumn(
+                        "Already reserved",
+                        help="Read-only: someone has already reserved this item.",
+                        width="small",
+                    ),
                     "Amount editable": st.column_config.CheckboxColumn(
                         "Amount editable",
                         help="Unchecked means Initial $ is locked (bids already exist).",
                         width="small",
                     ),
                 },
-                key=f"admin-catalog-editor-{show}-{editor_rev}",
+                key=f"admin-catalog-editor-v2-{show}-{editor_rev}",
             )
 
             original = {r["Item"]: r for r in rows}
@@ -614,11 +624,11 @@ def admin_page(conn, user: User) -> None:
                 new_amount = float(row["Initial $"])
                 new_published = bool(row["Published"])
                 new_name = str(row["Name"])
-                new_mode = str(row["Mode"]).strip().title()
+                new_mode = "Reserve" if bool(row["Reserve only"]) else "Bid"
                 amount_changed = abs(new_amount - float(before["Initial $"])) > 1e-9
                 pub_changed = new_published != bool(before["Published"])
                 name_changed = new_name != str(before["Name"])
-                mode_changed = new_mode != str(before["Mode"])
+                mode_changed = bool(row["Reserve only"]) != bool(before["Reserve only"])
                 if not (amount_changed or pub_changed or name_changed or mode_changed):
                     continue
                 if amount_changed and not before["Amount editable"]:

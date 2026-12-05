@@ -55,8 +55,21 @@ CREATE TABLE IF NOT EXISTS bid_items (
     opening_at TEXT,
     closing_at TEXT,
     event_timezone TEXT NOT NULL DEFAULT 'America/Chicago',
-    published INTEGER NOT NULL DEFAULT 0
+    published INTEGER NOT NULL DEFAULT 0,
+    fulfillment_mode TEXT NOT NULL DEFAULT 'Bid'
+        CHECK (fulfillment_mode IN ('Bid', 'Reserve'))
 );
+
+CREATE TABLE IF NOT EXISTS reservations (
+    reservation_id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES bid_items(item_id),
+    user_id TEXT NOT NULL REFERENCES users(google_sub),
+    reserved_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('Active', 'Cancelled'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_reservations_item ON reservations(item_id);
+CREATE INDEX IF NOT EXISTS idx_reservations_user ON reservations(user_id);
 
 CREATE TABLE IF NOT EXISTS bids (
     bid_id TEXT PRIMARY KEY,
@@ -177,9 +190,38 @@ def ensure_default_initial_bids(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_fulfillment_mode(conn: sqlite3.Connection) -> None:
+    cols = {
+        row["name"] if isinstance(row, sqlite3.Row) else row[1]
+        for row in conn.execute("PRAGMA table_info(bid_items)").fetchall()
+    }
+    if "fulfillment_mode" not in cols:
+        conn.execute(
+            "ALTER TABLE bid_items ADD COLUMN fulfillment_mode TEXT NOT NULL DEFAULT 'Bid'"
+        )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reservations (
+            reservation_id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL REFERENCES bid_items(item_id),
+            user_id TEXT NOT NULL REFERENCES users(google_sub),
+            reserved_at TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('Active', 'Cancelled'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_reservations_item ON reservations(item_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_reservations_user ON reservations(user_id)"
+    )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     conn.execute(
         "INSERT OR IGNORE INTO sequence_counters(name, value) VALUES ('bid_sequence', 0)"
     )
     _migrate_bids_allow_rebids(conn)
+    _migrate_fulfillment_mode(conn)

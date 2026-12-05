@@ -15,6 +15,19 @@ class BidError(Exception):
     """Raised when a bid is rejected by business rules."""
 
 
+def item_mode(item: Any) -> str:
+    """Return Bid or Reserve; default Bid for legacy rows."""
+    if item is None:
+        return "Bid"
+    try:
+        mode = item["fulfillment_mode"]
+    except (KeyError, IndexError, TypeError):
+        mode = None
+    if mode is None and isinstance(item, dict):
+        mode = item.get("fulfillment_mode")
+    return "Reserve" if str(mode or "Bid") == "Reserve" else "Bid"
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -149,6 +162,8 @@ def submit_bid(
         ).fetchone()
         if item is None or not item["published"]:
             raise BidError("Item not found.")
+        if item_mode(item) == "Reserve":
+            raise BidError("This item is reservation-only. Bidding is not allowed.")
         if item["status"] != "Open":
             raise BidError(f"Item is {item['status']}; bidding is not allowed.")
 
@@ -215,6 +230,107 @@ def list_admin_bids(conn: sqlite3.Connection, item_id: str) -> list[dict[str, An
     return [dict(r) for r in rows]
 
 
+def active_reservation(conn: sqlite3.Connection, item_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT r.reservation_id, r.item_id, r.user_id, r.reserved_at, r.status,
+               u.display_name, u.email
+        FROM reservations r
+        JOIN users u ON u.google_sub = r.user_id
+        WHERE r.item_id = ? AND r.status = 'Active'
+        ORDER BY r.reserved_at ASC
+        LIMIT 1
+        """,
+        (item_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def reserve_item(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    user_id: str,
+) -> dict[str, Any]:
+    user = conn.execute(
+        "SELECT role FROM users WHERE google_sub = ?", (user_id,)
+    ).fetchone()
+    if user is None:
+        raise BidError("User is not authenticated.")
+    if user["role"] == "Administrator":
+        raise BidError("Administrators cannot reserve items.")
+
+    with transaction(conn):
+        apply_due_closures(conn)
+        item = conn.execute(
+            "SELECT * FROM bid_items WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        if item is None or not item["published"]:
+            raise BidError("Item not found.")
+        if item_mode(item) != "Reserve":
+            raise BidError("This item is bid-only. Use Place a bid instead.")
+        if item["status"] != "Open":
+            raise BidError(f"Item is {item['status']}; reservation is not allowed.")
+
+        existing = active_reservation(conn, item_id)
+        if existing:
+            if existing["user_id"] == user_id:
+                raise BidError("You already reserved this item.")
+            raise BidError("This item is already reserved by someone else.")
+
+        reservation_id = str(uuid.uuid4())
+        reserved_at = _now()
+        conn.execute(
+            """
+            INSERT INTO reservations(
+                reservation_id, item_id, user_id, reserved_at, status
+            ) VALUES (?, ?, ?, ?, 'Active')
+            """,
+            (reservation_id, item_id, user_id, reserved_at),
+        )
+        return {
+            "reservation_id": reservation_id,
+            "item_id": item_id,
+            "user_id": user_id,
+            "reserved_at": reserved_at,
+            "status": "Active",
+        }
+
+
+def cancel_reservation(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    user_id: str,
+    as_admin: bool = False,
+) -> None:
+    with transaction(conn):
+        existing = active_reservation(conn, item_id)
+        if existing is None:
+            raise BidError("No active reservation for this item.")
+        if not as_admin and existing["user_id"] != user_id:
+            raise BidError("Only the reserving user or an administrator can cancel.")
+        conn.execute(
+            "UPDATE reservations SET status = 'Cancelled' WHERE reservation_id = ?",
+            (existing["reservation_id"],),
+        )
+
+
+def my_reservations(conn: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT r.reservation_id, r.item_id, i.name AS item_name, i.status AS item_status,
+               i.initial_bid_amount, r.reserved_at, r.status AS reservation_status
+        FROM reservations r
+        JOIN bid_items i ON i.item_id = r.item_id
+        WHERE r.user_id = ? AND r.status = 'Active'
+        ORDER BY r.reserved_at DESC
+        """,
+        (user_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 @dataclass
 class MyBidRow:
     item_id: str
@@ -271,8 +387,10 @@ def item_summary(conn: sqlite3.Connection, item_id: str) -> dict[str, Any]:
     ).fetchone()
     if item is None:
         raise BidError("Item not found.")
+    mode = item_mode(item)
     highest = current_highest(conn, item_id)
     leader = leading_bid(conn, item_id)
+    reservation = active_reservation(conn, item_id)
     winner = None
     if item["status"] == "Closed" and leader:
         user = conn.execute(
@@ -288,9 +406,12 @@ def item_summary(conn: sqlite3.Connection, item_id: str) -> dict[str, Any]:
         }
     return {
         **dict(item),
+        "fulfillment_mode": mode,
         "highest_bid": highest,
         "bid_count": bid_count(conn, item_id),
         "minimum_acceptable": minimum_acceptable(conn, item_id),
         "winner": winner,
         "leader_user_id": leader["user_id"] if leader else None,
+        "reservation": reservation,
+        "is_reserved": reservation is not None,
     }

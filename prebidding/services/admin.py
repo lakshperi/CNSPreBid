@@ -10,7 +10,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from prebidding.db import transaction
-from prebidding.services.bidding import BidError, apply_due_closures, leading_bid
+from prebidding.services.bidding import (
+    BidError,
+    active_reservation,
+    apply_due_closures,
+    item_mode,
+    leading_bid,
+)
 
 
 def _now() -> str:
@@ -58,6 +64,8 @@ def unpublish_item(conn: sqlite3.Connection, item_id: str) -> None:
     ).fetchone()["c"]
     if bid_count:
         raise BidError("Cannot unpublish an item that already has bids.")
+    if active_reservation(conn, item_id):
+        raise BidError("Cannot unpublish an item that already has a reservation.")
     conn.execute(
         "UPDATE bid_items SET published = 0, status = 'Upcoming' WHERE item_id = ?",
         (item_id,),
@@ -72,6 +80,7 @@ def update_item_details(
     description: str | None = None,
     initial_bid_amount: float | None = None,
     published: bool | None = None,
+    fulfillment_mode: str | None = None,
 ) -> None:
     """Admin catalog edits. Initial amount can change only when there are no bids."""
     item = conn.execute(
@@ -85,6 +94,7 @@ def update_item_details(
         "SELECT COUNT(*) AS c FROM bids WHERE item_id = ?",
         (item_id,),
     ).fetchone()["c"]
+    reservation = active_reservation(conn, item_id)
 
     new_name = name if name is not None else item["name"]
     new_description = description if description is not None else (item["description"] or "")
@@ -97,6 +107,19 @@ def update_item_details(
         raise BidError("Initial bid amount cannot be negative.")
     if initial_bid_amount is not None and bid_count and abs(new_amount - float(item["initial_bid_amount"])) > 1e-9:
         raise BidError("Initial bid amount cannot change after bids exist.")
+
+    current_mode = item_mode(item)
+    new_mode = current_mode
+    if fulfillment_mode is not None:
+        candidate = str(fulfillment_mode).strip().title()
+        if candidate not in ("Bid", "Reserve"):
+            raise BidError("Mode must be Bid or Reserve.")
+        if candidate != current_mode:
+            if candidate == "Reserve" and bid_count:
+                raise BidError("Cannot switch to Reserve after bids exist.")
+            if candidate == "Bid" and reservation:
+                raise BidError("Cannot switch to Bid while a reservation is active.")
+            new_mode = candidate
 
     new_published = int(item["published"] if published is None else published)
     new_status = item["status"]
@@ -113,16 +136,27 @@ def update_item_details(
             raise BidError("Closed items cannot be unpublished.")
         if bid_count:
             raise BidError("Cannot unpublish an item that already has bids.")
+        if reservation:
+            raise BidError("Cannot unpublish an item that already has a reservation.")
         new_published = 0
         new_status = "Upcoming"
 
     conn.execute(
         """
         UPDATE bid_items
-        SET name = ?, description = ?, initial_bid_amount = ?, published = ?, status = ?
+        SET name = ?, description = ?, initial_bid_amount = ?, published = ?,
+            status = ?, fulfillment_mode = ?
         WHERE item_id = ?
         """,
-        (new_name.strip() or item["name"], new_description, new_amount, new_published, new_status, item_id),
+        (
+            new_name.strip() or item["name"],
+            new_description,
+            new_amount,
+            new_published,
+            new_status,
+            new_mode,
+            item_id,
+        ),
     )
 
 
@@ -394,8 +428,8 @@ def upsert_item(
             """
             INSERT INTO bid_items(
                 item_id, name, description, photograph_ref, initial_bid_amount,
-                status, opening_at, closing_at, published
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                status, opening_at, closing_at, published, fulfillment_mode
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Bid')
             """,
             (
                 item_id,

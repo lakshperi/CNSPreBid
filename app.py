@@ -204,7 +204,10 @@ def money(value: float | None) -> str:
 def available_items(conn, user: User | None) -> None:
     st.title("Available Items")
     if user is None:
-        st.caption("You can browse all items as a guest. Sign in with Google only when you place a bid.")
+        st.caption(
+            "You can browse all items as a guest. "
+            "Sign in with Google only when you bid or reserve."
+        )
     bidding.apply_due_closures(conn)
     # Admins also see unpublished Drive imports so photos are visible immediately.
     is_admin = bool(user and user.is_admin)
@@ -234,12 +237,23 @@ def available_items(conn, user: User | None) -> None:
             if not item["published"]:
                 st.caption("Unpublished")
             st.write(item.get("description") or "")
-            st.markdown(
-                f"**Status:** {item['status']}  \n"
-                f"**Initial:** {money(item['initial_bid_amount'])}  \n"
-                f"**Highest:** {money(summary['highest_bid'] or item['initial_bid_amount'])}  \n"
-                f"**Bids:** {summary['bid_count']}"
-            )
+            mode = bidding.item_mode(item)
+            if mode == "Reserve":
+                reserved = "Yes" if summary.get("is_reserved") else "Available"
+                st.markdown(
+                    f"**Mode:** Reserve  \n"
+                    f"**Status:** {item['status']}  \n"
+                    f"**Listed price:** {money(item['initial_bid_amount'])}  \n"
+                    f"**Reservation:** {reserved}"
+                )
+            else:
+                st.markdown(
+                    f"**Mode:** Bid  \n"
+                    f"**Status:** {item['status']}  \n"
+                    f"**Initial:** {money(item['initial_bid_amount'])}  \n"
+                    f"**Highest:** {money(summary['highest_bid'] or item['initial_bid_amount'])}  \n"
+                    f"**Bids:** {summary['bid_count']}"
+                )
             if st.button("Open", key=f"open-{item['item_id']}", use_container_width=True):
                 st.session_state["selected_item"] = item["item_id"]
                 st.session_state["view"] = "item_detail"
@@ -262,6 +276,9 @@ def item_detail(conn, user: User | None) -> None:
         st.error(str(exc))
         return
 
+    mode = summary.get("fulfillment_mode") or bidding.item_mode(summary)
+    reservation = summary.get("reservation")
+
     left, right = st.columns([1, 1])
     with left:
         photo = Path(summary["photograph_ref"])
@@ -269,132 +286,228 @@ def item_detail(conn, user: User | None) -> None:
             st.image(str(photo), use_container_width=True)
         st.header(summary["name"])
         st.write(summary.get("description") or "")
-        st.markdown(
-            f"**Status:** {summary['status']}  \n"
-            f"**Initial bid:** {money(summary['initial_bid_amount'])}  \n"
-            f"**Current highest:** {money(summary['highest_bid'] or summary['initial_bid_amount'])}  \n"
-            f"**Minimum acceptable:** {money(summary['minimum_acceptable'])}  \n"
-            f"**Bid count:** {summary['bid_count']}"
-        )
-        if summary["status"] == "Closed" and summary.get("winner") and user and user.is_admin:
-            w = summary["winner"]
-            st.success(
-                f"Winner: {w['display_name']} ({w['email']}) at {money(w['amount'])}"
+        if mode == "Reserve":
+            st.markdown(
+                f"**Mode:** Reserve (no bidding)  \n"
+                f"**Status:** {summary['status']}  \n"
+                f"**Listed price:** {money(summary['initial_bid_amount'])}"
             )
-        elif summary["status"] == "Closed":
-            st.success("Bidding closed. Winner finalized.")
+            if reservation and user and user.is_admin:
+                st.success(
+                    f"Reserved by {reservation['display_name']} ({reservation['email']}) "
+                    f"at {reservation['reserved_at']}"
+                )
+            elif reservation:
+                st.success("This item has been reserved.")
+            if summary["status"] == "Closed":
+                st.info("This item is closed.")
+        else:
+            st.markdown(
+                f"**Mode:** Bid  \n"
+                f"**Status:** {summary['status']}  \n"
+                f"**Initial bid:** {money(summary['initial_bid_amount'])}  \n"
+                f"**Current highest:** {money(summary['highest_bid'] or summary['initial_bid_amount'])}  \n"
+                f"**Minimum acceptable:** {money(summary['minimum_acceptable'])}  \n"
+                f"**Bid count:** {summary['bid_count']}"
+            )
+            if summary["status"] == "Closed" and summary.get("winner") and user and user.is_admin:
+                w = summary["winner"]
+                st.success(
+                    f"Winner: {w['display_name']} ({w['email']}) at {money(w['amount'])}"
+                )
+            elif summary["status"] == "Closed":
+                st.success("Bidding closed. Winner finalized.")
 
     with right:
-        st.subheader("Place a bid")
-        if user is None:
-            if summary["status"] != "Open":
-                st.info(f"Item is {summary['status']}; bidding is disabled.")
-            else:
-                st.info("Sign in with Google to place a bid on this item.")
-                sign_in_panel(
-                    conn,
-                    heading="Sign in to bid",
-                    detail="Your Google account is only required when submitting a bid.",
-                    key="sign-in-to-bid",
-                )
-        elif user.is_admin:
-            st.warning("Administrators cannot place bids in this release.")
-        elif summary["status"] != "Open":
-            st.info(f"Item is {summary['status']}; bidding is disabled.")
-        elif summary.get("leader_user_id") == user.google_sub:
-            st.success(
-                "You hold the highest bid. "
-                "If someone outbids you, you can place a higher bid here."
-            )
-        else:
-            if summary.get("leader_user_id"):
-                st.caption(
-                    "You can place another bid if you were outbid — "
-                    "enter an amount at or above the minimum."
-                )
-            amount = st.number_input(
-                "Your bid amount",
-                min_value=float(summary["minimum_acceptable"]),
-                value=float(summary["minimum_acceptable"]),
-                step=5.0,
-                format="%.2f",
-            )
-            if st.button("Submit bid", type="primary"):
-                try:
-                    result = bidding.submit_bid(
+        if mode == "Reserve":
+            st.subheader("Reserve this item")
+            if user is None:
+                if summary["status"] != "Open":
+                    st.info(f"Item is {summary['status']}; reservation is disabled.")
+                elif reservation:
+                    st.info("This item is already reserved.")
+                else:
+                    st.info("Sign in with Google to reserve this item.")
+                    sign_in_panel(
                         conn,
-                        item_id=item_id,
-                        user_id=user.google_sub,
-                        amount=float(amount),
+                        heading="Sign in to reserve",
+                        detail="Your Google account is only required to reserve an item.",
+                        key="sign-in-to-reserve",
                     )
-                    st.success(
-                        f"Bid accepted: {money(result['amount'])} "
-                        f"(sequence #{result['recorded_sequence']})"
-                    )
-                    st.rerun()
-                except BidError as exc:
-                    st.error(str(exc))
-
-        st.subheader("Bid history")
-        st.caption("Bidder identities are hidden from non-administrators.")
-        if user and user.is_admin:
-            rows = bidding.list_admin_bids(conn, item_id)
-            df = pd.DataFrame(rows)
-            if not df.empty:
-                df = df.rename(
-                    columns={
-                        "recorded_sequence": "Seq",
-                        "amount": "Amount",
-                        "recorded_at": "Timestamp",
-                        "status": "Status",
-                        "display_name": "Bidder",
-                        "email": "Email",
-                    }
-                )
-                st.dataframe(
-                    df[["Seq", "Amount", "Timestamp", "Status", "Bidder", "Email"]],
-                    use_container_width=True,
-                    hide_index=True,
-                )
+            elif user.is_admin:
+                st.warning("Administrators cannot reserve items.")
+                if reservation and st.button("Clear reservation", key="admin-clear-res"):
+                    try:
+                        bidding.cancel_reservation(
+                            conn,
+                            item_id=item_id,
+                            user_id=user.google_sub,
+                            as_admin=True,
+                        )
+                        st.success("Reservation cleared.")
+                        st.rerun()
+                    except BidError as exc:
+                        st.error(str(exc))
+            elif summary["status"] != "Open":
+                st.info(f"Item is {summary['status']}; reservation is disabled.")
+            elif reservation and reservation["user_id"] == user.google_sub:
+                st.success("You reserved this item.")
+                if st.button("Cancel my reservation"):
+                    try:
+                        bidding.cancel_reservation(
+                            conn, item_id=item_id, user_id=user.google_sub
+                        )
+                        st.success("Reservation cancelled.")
+                        st.rerun()
+                    except BidError as exc:
+                        st.error(str(exc))
+            elif reservation:
+                st.info("This item is already reserved by someone else.")
             else:
-                st.write("No bids yet.")
+                st.caption("One reservation per item — first come, first served.")
+                if st.button("Reserve item", type="primary"):
+                    try:
+                        bidding.reserve_item(
+                            conn, item_id=item_id, user_id=user.google_sub
+                        )
+                        st.success("Item reserved for you.")
+                        st.rerun()
+                    except BidError as exc:
+                        st.error(str(exc))
         else:
-            rows = bidding.list_public_bids(conn, item_id)
-            df = pd.DataFrame(rows)
-            if not df.empty:
-                df = df.rename(
-                    columns={
-                        "recorded_sequence": "Seq",
-                        "amount": "Amount",
-                        "recorded_at": "Timestamp",
-                        "status": "Status",
-                    }
+            st.subheader("Place a bid")
+            if user is None:
+                if summary["status"] != "Open":
+                    st.info(f"Item is {summary['status']}; bidding is disabled.")
+                else:
+                    st.info("Sign in with Google to place a bid on this item.")
+                    sign_in_panel(
+                        conn,
+                        heading="Sign in to bid",
+                        detail="Your Google account is only required when submitting a bid.",
+                        key="sign-in-to-bid",
+                    )
+            elif user.is_admin:
+                st.warning("Administrators cannot place bids in this release.")
+            elif summary["status"] != "Open":
+                st.info(f"Item is {summary['status']}; bidding is disabled.")
+            elif summary.get("leader_user_id") == user.google_sub:
+                st.success(
+                    "You hold the highest bid. "
+                    "If someone outbids you, you can place a higher bid here."
                 )
-                st.dataframe(df, use_container_width=True, hide_index=True)
             else:
-                st.write("No bids yet.")
+                if summary.get("leader_user_id"):
+                    st.caption(
+                        "You can place another bid if you were outbid — "
+                        "enter an amount at or above the minimum."
+                    )
+                amount = st.number_input(
+                    "Your bid amount",
+                    min_value=float(summary["minimum_acceptable"]),
+                    value=float(summary["minimum_acceptable"]),
+                    step=5.0,
+                    format="%.2f",
+                )
+                if st.button("Submit bid", type="primary"):
+                    try:
+                        result = bidding.submit_bid(
+                            conn,
+                            item_id=item_id,
+                            user_id=user.google_sub,
+                            amount=float(amount),
+                        )
+                        st.success(
+                            f"Bid accepted: {money(result['amount'])} "
+                            f"(sequence #{result['recorded_sequence']})"
+                        )
+                        st.rerun()
+                    except BidError as exc:
+                        st.error(str(exc))
+
+            st.subheader("Bid history")
+            st.caption("Bidder identities are hidden from non-administrators.")
+            if user and user.is_admin:
+                rows = bidding.list_admin_bids(conn, item_id)
+                df = pd.DataFrame(rows)
+                if not df.empty:
+                    df = df.rename(
+                        columns={
+                            "recorded_sequence": "Seq",
+                            "amount": "Amount",
+                            "recorded_at": "Timestamp",
+                            "status": "Status",
+                            "display_name": "Bidder",
+                            "email": "Email",
+                        }
+                    )
+                    st.dataframe(
+                        df[["Seq", "Amount", "Timestamp", "Status", "Bidder", "Email"]],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.write("No bids yet.")
+            else:
+                rows = bidding.list_public_bids(conn, item_id)
+                df = pd.DataFrame(rows)
+                if not df.empty:
+                    df = df.rename(
+                        columns={
+                            "recorded_sequence": "Seq",
+                            "amount": "Amount",
+                            "recorded_at": "Timestamp",
+                            "status": "Status",
+                        }
+                    )
+                    st.dataframe(df, use_container_width=True, hide_index=True)
+                else:
+                    st.write("No bids yet.")
 
 
 def my_bids_page(conn, user: User) -> None:
-    st.title("My Bids")
+    st.title("My Bids & Reservations")
     rows = bidding.my_bids(conn, user.google_sub)
-    if not rows:
+    if rows:
+        st.subheader("Bids")
+        df = pd.DataFrame(
+            [
+                {
+                    "Item": r.item_id,
+                    "Name": r.item_name,
+                    "My bid": r.my_bid,
+                    "Current highest": r.current_highest,
+                    "My status": r.status_label,
+                    "Item status": r.item_status,
+                }
+                for r in rows
+            ]
+        )
+        st.dataframe(df, use_container_width=True, hide_index=True)
+    else:
         st.info("You have not placed any bids yet.")
-        return
-    df = pd.DataFrame(
-        [
-            {
-                "Item": r.item_id,
-                "Name": r.item_name,
-                "My bid": r.my_bid,
-                "Current highest": r.current_highest,
-                "My status": r.status_label,
-                "Item status": r.item_status,
-            }
-            for r in rows
-        ]
-    )
-    st.dataframe(df, use_container_width=True, hide_index=True)
+
+    reservations = bidding.my_reservations(conn, user.google_sub)
+    st.subheader("Reservations")
+    if reservations:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Item": r["item_id"],
+                        "Name": r["item_name"],
+                        "Listed price": r["initial_bid_amount"],
+                        "Reserved at": r["reserved_at"],
+                        "Item status": r["item_status"],
+                    }
+                    for r in reservations
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("You have no active reservations.")
 
 
 def admin_page(conn, user: User) -> None:
@@ -411,9 +524,9 @@ def admin_page(conn, user: User) -> None:
             st.info("No items yet. Sync photos from Google Drive first.")
         else:
             st.info(
-                "Double-click **Initial $** (or Published / Name) in the table to edit. "
-                "Changes save automatically when you leave the cell. "
-                "Initial $ is locked after the first bid."
+                "Edit **Mode** (`Bid` or `Reserve`), **Initial $**, **Published**, or **Name** "
+                "in the table — changes save when you leave the cell. "
+                "Reserve items cannot be bid on. Initial $ locks after the first bid."
             )
             show = st.radio(
                 "Show",
@@ -434,12 +547,14 @@ def admin_page(conn, user: User) -> None:
                 rows.append(
                     {
                         "Item": item["item_id"],
+                        "Mode": bidding.item_mode(item),
                         "Initial $": float(item["initial_bid_amount"] or 0.0),
                         "Published": bool(item["published"]),
                         "Name": item["name"],
                         "Status": item["status"],
                         "Highest": float(s["highest_bid"]) if s["highest_bid"] is not None else None,
                         "Bids": bid_count,
+                        "Reserved": bool(s.get("is_reserved")),
                         "Amount editable": bid_count == 0,
                     }
                 )
@@ -450,12 +565,19 @@ def admin_page(conn, user: User) -> None:
                 use_container_width=True,
                 hide_index=True,
                 num_rows="fixed",
-                disabled=["Item", "Status", "Highest", "Bids", "Amount editable"],
+                disabled=["Item", "Status", "Highest", "Bids", "Reserved", "Amount editable"],
                 column_config={
                     "Item": st.column_config.TextColumn("Item", width="medium"),
+                    "Mode": st.column_config.SelectboxColumn(
+                        "Mode",
+                        help="Bid = auction. Reserve = first-come reservation, no bidding.",
+                        options=["Bid", "Reserve"],
+                        required=True,
+                        width="small",
+                    ),
                     "Initial $": st.column_config.NumberColumn(
                         "Initial $",
-                        help="Double-click to edit. Locked when Bids > 0.",
+                        help="Opening bid or listed reserve price. Locked when Bids > 0.",
                         min_value=0.0,
                         step=1.0,
                         format="%.2f",
@@ -464,13 +586,14 @@ def admin_page(conn, user: User) -> None:
                     ),
                     "Published": st.column_config.CheckboxColumn(
                         "Published",
-                        help="Check to make visible for bidding.",
+                        help="Check to make visible to guests/bidders.",
                         width="small",
                     ),
                     "Name": st.column_config.TextColumn("Name", width="large"),
                     "Status": st.column_config.TextColumn("Status", width="small"),
                     "Highest": st.column_config.NumberColumn("Highest", format="%.2f", width="small"),
                     "Bids": st.column_config.NumberColumn("Bids", width="small"),
+                    "Reserved": st.column_config.CheckboxColumn("Reserved", width="small"),
                     "Amount editable": st.column_config.CheckboxColumn(
                         "Amount editable",
                         help="Unchecked means Initial $ is locked (bids already exist).",
@@ -491,10 +614,12 @@ def admin_page(conn, user: User) -> None:
                 new_amount = float(row["Initial $"])
                 new_published = bool(row["Published"])
                 new_name = str(row["Name"])
+                new_mode = str(row["Mode"]).strip().title()
                 amount_changed = abs(new_amount - float(before["Initial $"])) > 1e-9
                 pub_changed = new_published != bool(before["Published"])
                 name_changed = new_name != str(before["Name"])
-                if not (amount_changed or pub_changed or name_changed):
+                mode_changed = new_mode != str(before["Mode"])
+                if not (amount_changed or pub_changed or name_changed or mode_changed):
                     continue
                 if amount_changed and not before["Amount editable"]:
                     errors.append(f"{item_id}: Initial $ locked after first bid.")
@@ -506,6 +631,7 @@ def admin_page(conn, user: User) -> None:
                         name=new_name,
                         initial_bid_amount=new_amount,
                         published=new_published,
+                        fulfillment_mode=new_mode,
                     )
                     saved += 1
                 except BidError as exc:
@@ -522,7 +648,7 @@ def admin_page(conn, user: User) -> None:
             st.divider()
             with st.expander("Photo preview & close schedule", expanded=False):
                 labels = {
-                    f"{i['name']}  ·  {i['item_id']}  ·  "
+                    f"{i['name']}  ·  {i['item_id']}  ·  {bidding.item_mode(i)}  ·  "
                     f"{'Published' if i['published'] else 'Unpublished'}  ·  "
                     f"${float(i['initial_bid_amount'] or 0):.2f}": i["item_id"]
                     for i in items

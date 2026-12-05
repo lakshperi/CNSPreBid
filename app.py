@@ -36,7 +36,7 @@ def _public_description(raw: str | None) -> str:
 
 
 def _grid_photo(path: Path, size: tuple[int, int] = GRID_PHOTO_SIZE) -> Image.Image | None:
-    """Return a fixed-size cover crop so catalog cards align in a grid."""
+    """Return a fixed-size thumbnail with the full object centered (letterboxed)."""
     try:
         img = Image.open(path).convert("RGB")
     except OSError:
@@ -45,14 +45,16 @@ def _grid_photo(path: Path, size: tuple[int, int] = GRID_PHOTO_SIZE) -> Image.Im
     src_w, src_h = img.size
     if src_w <= 0 or src_h <= 0:
         return None
-    scale = max(target_w / src_w, target_h / src_h)
-    resized = img.resize(
-        (max(1, int(src_w * scale)), max(1, int(src_h * scale))),
-        Image.Resampling.LANCZOS,
-    )
-    left = max(0, (resized.width - target_w) // 2)
-    top = max(0, (resized.height - target_h) // 2)
-    return resized.crop((left, top, left + target_w, top + target_h))
+    # Fit entire photo inside the frame, then center it on a neutral background.
+    scale = min(target_w / src_w, target_h / src_h)
+    new_w = max(1, int(src_w * scale))
+    new_h = max(1, int(src_h * scale))
+    resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (target_w, target_h), (245, 245, 245))
+    left = (target_w - new_w) // 2
+    top = (target_h - new_h) // 2
+    canvas.paste(resized, (left, top))
+    return canvas
 
 
 def _thumb_data_uri(img: Image.Image) -> str:

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from PIL import Image
 
 from prebidding.db import connect, init_db
 from prebidding.seed import seed
@@ -20,6 +21,36 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+GRID_PHOTO_SIZE = (480, 360)
+PLACEHOLDER_DESCRIPTIONS = {"Imported from Google Drive"}
+
+
+def _public_description(raw: str | None) -> str:
+    text = (raw or "").strip()
+    if not text or text in PLACEHOLDER_DESCRIPTIONS:
+        return ""
+    return text
+
+
+def _grid_photo(path: Path, size: tuple[int, int] = GRID_PHOTO_SIZE) -> Image.Image | None:
+    """Return a fixed-size cover crop so catalog cards align in a grid."""
+    try:
+        img = Image.open(path).convert("RGB")
+    except OSError:
+        return None
+    target_w, target_h = size
+    src_w, src_h = img.size
+    if src_w <= 0 or src_h <= 0:
+        return None
+    scale = max(target_w / src_w, target_h / src_h)
+    resized = img.resize(
+        (max(1, int(src_w * scale)), max(1, int(src_h * scale))),
+        Image.Resampling.LANCZOS,
+    )
+    left = max(0, (resized.width - target_w) // 2)
+    top = max(0, (resized.height - target_h) // 2)
+    return resized.crop((left, top, left + target_w, top + target_h))
 
 
 @st.cache_resource
@@ -223,41 +254,55 @@ def available_items(conn, user: User | None) -> None:
         st.warning("No items yet. Admins can sync photos from Google Drive.")
         return
 
-    cols = st.columns(3)
-    for idx, item in enumerate(items):
-        summary = bidding.item_summary(conn, item["item_id"])
-        with cols[idx % 3]:
-            photo = Path(item["photograph_ref"])
-            if photo.exists():
-                st.image(str(photo), use_container_width=True)
-            else:
-                st.warning("Photo file missing on disk")
-            st.subheader(item["name"])
-            st.caption(item["item_id"])
-            if not item["published"]:
-                st.caption("Unpublished")
-            st.write(item.get("description") or "")
-            mode = bidding.item_mode(item)
-            if mode == "Reserve":
-                reserved = "Claimed" if summary.get("is_reserved") else "Available"
-                st.markdown(
-                    f"**Type:** First-come reserve  \n"
-                    f"**Status:** {item['status']}  \n"
-                    f"**Listed price:** {money(item['initial_bid_amount'])}  \n"
-                    f"**Reservation:** {reserved}"
-                )
-            else:
-                st.markdown(
-                    f"**Type:** Bid  \n"
-                    f"**Status:** {item['status']}  \n"
-                    f"**Initial:** {money(item['initial_bid_amount'])}  \n"
-                    f"**Highest:** {money(summary['highest_bid'] or item['initial_bid_amount'])}  \n"
-                    f"**Bids:** {summary['bid_count']}"
-                )
-            if st.button("Open", key=f"open-{item['item_id']}", use_container_width=True):
-                st.session_state["selected_item"] = item["item_id"]
-                st.session_state["view"] = "item_detail"
-                st.rerun()
+    # Render in fixed rows of 3 so card heights stay aligned as a grid.
+    for row_start in range(0, len(items), 3):
+        row_items = items[row_start : row_start + 3]
+        cols = st.columns(3, gap="medium")
+        for col_idx in range(3):
+            with cols[col_idx]:
+                if col_idx >= len(row_items):
+                    st.empty()
+                    continue
+                item = row_items[col_idx]
+                summary = bidding.item_summary(conn, item["item_id"])
+                photo = Path(item["photograph_ref"])
+                thumb = _grid_photo(photo) if photo.exists() else None
+                if thumb is not None:
+                    st.image(thumb, use_container_width=True)
+                else:
+                    st.warning("Photo file missing on disk")
+                st.subheader(item["name"])
+                st.caption(item["item_id"])
+                if not item["published"]:
+                    st.caption("Unpublished")
+                description = _public_description(item.get("description"))
+                if description:
+                    st.write(description)
+                mode = bidding.item_mode(item)
+                if mode == "Reserve":
+                    reserved = "Claimed" if summary.get("is_reserved") else "Available"
+                    st.markdown(
+                        f"**Type:** First-come reserve  \n"
+                        f"**Status:** {item['status']}  \n"
+                        f"**Listed price:** {money(item['initial_bid_amount'])}  \n"
+                        f"**Reservation:** {reserved}"
+                    )
+                else:
+                    st.markdown(
+                        f"**Type:** Bid  \n"
+                        f"**Status:** {item['status']}  \n"
+                        f"**Initial:** {money(item['initial_bid_amount'])}  \n"
+                        f"**Highest:** {money(summary['highest_bid'] or item['initial_bid_amount'])}  \n"
+                        f"**Bids:** {summary['bid_count']}"
+                    )
+                if st.button(
+                    "Open",
+                    key=f"open-{item['item_id']}",
+                    use_container_width=True,
+                ):
+                    st.session_state["selected_item"] = item["item_id"]
+                    st.session_state["view"] = "item_detail"
+                    st.rerun()
 
 
 def item_detail(conn, user: User | None) -> None:
@@ -285,7 +330,9 @@ def item_detail(conn, user: User | None) -> None:
         if photo.exists():
             st.image(str(photo), use_container_width=True)
         st.header(summary["name"])
-        st.write(summary.get("description") or "")
+        description = _public_description(summary.get("description"))
+        if description:
+            st.write(description)
         if mode == "Reserve":
             st.markdown(
                 f"**Type:** First-come reserve (no bidding)  \n"

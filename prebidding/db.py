@@ -218,6 +218,17 @@ def _migrate_fulfillment_mode(conn: sqlite3.Connection) -> None:
     )
 
 
+def _clear_drive_import_descriptions(conn: sqlite3.Connection) -> None:
+    """Remove the old placeholder description from Drive-synced items."""
+    conn.execute(
+        """
+        UPDATE bid_items
+        SET description = ''
+        WHERE description = 'Imported from Google Drive'
+        """
+    )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     conn.execute(
@@ -225,3 +236,4 @@ def init_db(conn: sqlite3.Connection) -> None:
     )
     _migrate_bids_allow_rebids(conn)
     _migrate_fulfillment_mode(conn)
+    _clear_drive_import_descriptions(conn)

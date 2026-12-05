@@ -22,7 +22,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-GRID_PHOTO_SIZE = (600, 450)  # 125% of prior 480×360 catalog thumbnails
+GRID_PHOTO_SIZE = (900, 675)  # +50% from 600×450 catalog thumbnails
 PLACEHOLDER_DESCRIPTIONS = {"Imported from Google Drive"}
 
 

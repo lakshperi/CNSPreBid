@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -51,6 +53,65 @@ def _grid_photo(path: Path, size: tuple[int, int] = GRID_PHOTO_SIZE) -> Image.Im
     left = max(0, (resized.width - target_w) // 2)
     top = max(0, (resized.height - target_h) // 2)
     return resized.crop((left, top, left + target_w, top + target_h))
+
+
+def _thumb_data_uri(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=82)
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+@st.dialog("Full size photo", width="large")
+def _full_size_photo_dialog(title: str, photo_path: str) -> None:
+    st.caption(title)
+    path = Path(photo_path)
+    if path.exists():
+        st.image(str(path), use_container_width=True)
+    else:
+        st.warning("Photo file missing on disk")
+    if st.button("Close", use_container_width=True, key="lightbox-close"):
+        st.session_state.pop("lightbox", None)
+        st.rerun()
+
+
+def _open_lightbox_if_requested(items: list[dict]) -> None:
+    """Open full-size dialog when a catalog thumbnail was clicked."""
+    requested = st.query_params.get("fullphoto")
+    if requested:
+        match = next((i for i in items if i["item_id"] == str(requested)), None)
+        if match is not None:
+            st.session_state["lightbox"] = {
+                "title": match["name"],
+                "path": str(match.get("photograph_ref") or ""),
+            }
+        try:
+            del st.query_params["fullphoto"]
+        except Exception:
+            pass
+
+    lightbox = st.session_state.get("lightbox")
+    if not isinstance(lightbox, dict) or not lightbox.get("path"):
+        return
+    _full_size_photo_dialog(str(lightbox.get("title") or ""), str(lightbox["path"]))
+
+
+def _clickable_grid_photo(item_id: str, thumb: Image.Image) -> None:
+    """Render a catalog thumbnail that opens the original photo when clicked."""
+    uri = _thumb_data_uri(thumb)
+    st.markdown(
+        f"""
+        <a href="?fullphoto={item_id}" title="Click for full size" style="display:block;">
+          <img
+            src="{uri}"
+            alt="Item photo"
+            style="width:100%;height:auto;cursor:zoom-in;border-radius:8px;display:block;"
+          />
+        </a>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.caption("Click photo for full size")
 
 
 @st.cache_resource
@@ -254,6 +315,8 @@ def available_items(conn, user: User | None) -> None:
         st.warning("No items yet. Admins can sync photos from Google Drive.")
         return
 
+    _open_lightbox_if_requested(items)
+
     # Render in fixed rows of 3 so card heights stay aligned as a grid.
     for row_start in range(0, len(items), 3):
         row_items = items[row_start : row_start + 3]
@@ -268,7 +331,7 @@ def available_items(conn, user: User | None) -> None:
                 photo = Path(item["photograph_ref"])
                 thumb = _grid_photo(photo) if photo.exists() else None
                 if thumb is not None:
-                    st.image(thumb, use_container_width=True)
+                    _clickable_grid_photo(item["item_id"], thumb)
                 else:
                     st.warning("Photo file missing on disk")
                 st.subheader(item["name"])
@@ -329,6 +392,20 @@ def item_detail(conn, user: User | None) -> None:
         photo = Path(summary["photograph_ref"])
         if photo.exists():
             st.image(str(photo), use_container_width=True)
+            if st.button(
+                "View full size",
+                key=f"detail-full-{item_id}",
+                use_container_width=True,
+            ):
+                st.session_state["lightbox"] = {
+                    "title": summary["name"],
+                    "path": str(photo),
+                }
+        else:
+            st.warning("Photo file missing on disk")
+        lightbox = st.session_state.get("lightbox")
+        if isinstance(lightbox, dict) and lightbox.get("path"):
+            _full_size_photo_dialog(str(lightbox.get("title") or ""), str(lightbox["path"]))
         st.header(summary["name"])
         description = _public_description(summary.get("description"))
         if description:

@@ -239,16 +239,16 @@ def available_items(conn, user: User | None) -> None:
             st.write(item.get("description") or "")
             mode = bidding.item_mode(item)
             if mode == "Reserve":
-                reserved = "Yes" if summary.get("is_reserved") else "Available"
+                reserved = "Claimed" if summary.get("is_reserved") else "Available"
                 st.markdown(
-                    f"**Mode:** Reserve  \n"
+                    f"**Type:** First-come reserve  \n"
                     f"**Status:** {item['status']}  \n"
                     f"**Listed price:** {money(item['initial_bid_amount'])}  \n"
                     f"**Reservation:** {reserved}"
                 )
             else:
                 st.markdown(
-                    f"**Mode:** Bid  \n"
+                    f"**Type:** Bid  \n"
                     f"**Status:** {item['status']}  \n"
                     f"**Initial:** {money(item['initial_bid_amount'])}  \n"
                     f"**Highest:** {money(summary['highest_bid'] or item['initial_bid_amount'])}  \n"
@@ -288,7 +288,7 @@ def item_detail(conn, user: User | None) -> None:
         st.write(summary.get("description") or "")
         if mode == "Reserve":
             st.markdown(
-                f"**Mode:** Reserve (no bidding)  \n"
+                f"**Type:** First-come reserve (no bidding)  \n"
                 f"**Status:** {summary['status']}  \n"
                 f"**Listed price:** {money(summary['initial_bid_amount'])}"
             )
@@ -298,12 +298,12 @@ def item_detail(conn, user: User | None) -> None:
                     f"at {reservation['reserved_at']}"
                 )
             elif reservation:
-                st.success("This item has been reserved.")
+                st.success("This item is already reserved. Others cannot claim it.")
             if summary["status"] == "Closed":
                 st.info("This item is closed.")
         else:
             st.markdown(
-                f"**Mode:** Bid  \n"
+                f"**Type:** Bid (highest amount wins)  \n"
                 f"**Status:** {summary['status']}  \n"
                 f"**Initial bid:** {money(summary['initial_bid_amount'])}  \n"
                 f"**Current highest:** {money(summary['highest_bid'] or summary['initial_bid_amount'])}  \n"
@@ -320,18 +320,18 @@ def item_detail(conn, user: User | None) -> None:
 
     with right:
         if mode == "Reserve":
-            st.subheader("Reserve this item")
+            st.subheader("Claim / reserve (first come, first served)")
             if user is None:
                 if summary["status"] != "Open":
                     st.info(f"Item is {summary['status']}; reservation is disabled.")
                 elif reservation:
-                    st.info("This item is already reserved.")
+                    st.info("This item is already reserved. Others cannot claim it.")
                 else:
                     st.info("Sign in with Google to reserve this item.")
                     sign_in_panel(
                         conn,
                         heading="Sign in to reserve",
-                        detail="Your Google account is only required to reserve an item.",
+                        detail="Sign in to claim this first-come reserve item.",
                         key="sign-in-to-reserve",
                     )
             elif user.is_admin:
@@ -351,7 +351,7 @@ def item_detail(conn, user: User | None) -> None:
             elif summary["status"] != "Open":
                 st.info(f"Item is {summary['status']}; reservation is disabled.")
             elif reservation and reservation["user_id"] == user.google_sub:
-                st.success("You reserved this item.")
+                st.success("You reserved this item. Others cannot claim it.")
                 if st.button("Cancel my reservation"):
                     try:
                         bidding.cancel_reservation(
@@ -362,15 +362,15 @@ def item_detail(conn, user: User | None) -> None:
                     except BidError as exc:
                         st.error(str(exc))
             elif reservation:
-                st.info("This item is already reserved by someone else.")
+                st.info("This item is already reserved by someone else. You cannot claim it.")
             else:
-                st.caption("One reservation per item — first come, first served.")
+                st.caption("First user to reserve gets it. Bidding is not allowed on this item.")
                 if st.button("Reserve item", type="primary"):
                     try:
                         bidding.reserve_item(
                             conn, item_id=item_id, user_id=user.google_sub
                         )
-                        st.success("Item reserved for you.")
+                        st.success("Item reserved for you. Others can no longer claim it.")
                         st.rerun()
                     except BidError as exc:
                         st.error(str(exc))
@@ -524,9 +524,10 @@ def admin_page(conn, user: User) -> None:
             st.info("No items yet. Sync photos from Google Drive first.")
         else:
             st.info(
-                "Check **Reserve only** to let users reserve (no bidding). "
-                "Edit **Initial $**, **Published**, or **Name** in the table — saves when you leave the cell. "
-                "**Already reserved** is status only (not editable). Initial $ locks after the first bid."
+                "Two item types: **Bid** (users compete with higher amounts) and "
+                "**First-come reserve** (check the box — first user claims it; no bidding; "
+                "others cannot claim it after). "
+                "**Already reserved** is status only. Initial $ locks after the first bid."
             )
             show = st.radio(
                 "Show",
@@ -547,7 +548,7 @@ def admin_page(conn, user: User) -> None:
                 rows.append(
                     {
                         "Item": item["item_id"],
-                        "Reserve only": bidding.item_mode(item) == "Reserve",
+                        "First-come reserve": bidding.item_mode(item) == "Reserve",
                         "Initial $": float(item["initial_bid_amount"] or 0.0),
                         "Published": bool(item["published"]),
                         "Name": item["name"],
@@ -575,10 +576,14 @@ def admin_page(conn, user: User) -> None:
                 ],
                 column_config={
                     "Item": st.column_config.TextColumn("Item", width="medium"),
-                    "Reserve only": st.column_config.CheckboxColumn(
-                        "Reserve only",
-                        help="Checked = users reserve (no bidding). Unchecked = normal bidding.",
-                        width="small",
+                    "First-come reserve": st.column_config.CheckboxColumn(
+                        "First-come reserve",
+                        help=(
+                            "Unchecked = Bid item (users bid higher). "
+                            "Checked = Reserve item (first claim wins; no bidding; "
+                            "others cannot reserve after it is claimed)."
+                        ),
+                        width="medium",
                         default=False,
                     ),
                     "Initial $": st.column_config.NumberColumn(
@@ -610,7 +615,7 @@ def admin_page(conn, user: User) -> None:
                         width="small",
                     ),
                 },
-                key=f"admin-catalog-editor-v2-{show}-{editor_rev}",
+                key=f"admin-catalog-editor-v3-{show}-{editor_rev}",
             )
 
             original = {r["Item"]: r for r in rows}
@@ -624,11 +629,13 @@ def admin_page(conn, user: User) -> None:
                 new_amount = float(row["Initial $"])
                 new_published = bool(row["Published"])
                 new_name = str(row["Name"])
-                new_mode = "Reserve" if bool(row["Reserve only"]) else "Bid"
+                new_mode = "Reserve" if bool(row["First-come reserve"]) else "Bid"
                 amount_changed = abs(new_amount - float(before["Initial $"])) > 1e-9
                 pub_changed = new_published != bool(before["Published"])
                 name_changed = new_name != str(before["Name"])
-                mode_changed = bool(row["Reserve only"]) != bool(before["Reserve only"])
+                mode_changed = bool(row["First-come reserve"]) != bool(
+                    before["First-come reserve"]
+                )
                 if not (amount_changed or pub_changed or name_changed or mode_changed):
                     continue
                 if amount_changed and not before["Amount editable"]:

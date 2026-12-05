@@ -27,11 +27,12 @@ def get_connection():
     conn = connect()
     init_db(conn)
     auth.ensure_demo_users(conn)
-    # Always keep a local seed catalog as fallback.
+    # No sample catalog — items come from Google Drive sync only.
     seed(force=False)
-    # Apply CA$100 opening price to all items once (new Drive imports also default to 100).
+    from prebidding.seed import remove_legacy_seed_items
     from prebidding.db import ensure_default_initial_bids
 
+    remove_legacy_seed_items(conn)
     ensure_default_initial_bids(conn)
     return conn
 

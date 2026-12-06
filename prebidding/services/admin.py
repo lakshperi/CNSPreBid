@@ -484,6 +484,55 @@ def list_syncs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def delete_catalog_items(conn: sqlite3.Connection, item_ids: list[str]) -> int:
+    """Remove catalog items and related bids/reservations. Bid audits are kept."""
+    ids = [str(i) for i in item_ids if i]
+    if not ids:
+        return 0
+
+    from prebidding.db import DATA_DIR
+
+    placeholders = ",".join("?" for _ in ids)
+    # Keep audit history readable after the catalog rows are gone.
+    conn.execute(
+        f"""
+        UPDATE bid_audits
+        SET item_id = COALESCE(
+            item_id,
+            (SELECT b.item_id FROM bids b WHERE b.bid_id = bid_audits.bid_id)
+        )
+        WHERE bid_id IN (SELECT bid_id FROM bids WHERE item_id IN ({placeholders}))
+        """,
+        ids,
+    )
+    conn.execute(
+        f"DELETE FROM reservations WHERE item_id IN ({placeholders})",
+        ids,
+    )
+    conn.execute(
+        f"DELETE FROM bids WHERE item_id IN ({placeholders})",
+        ids,
+    )
+    conn.execute(
+        f"DELETE FROM item_schedules WHERE item_id IN ({placeholders})",
+        ids,
+    )
+    result = conn.execute(
+        f"DELETE FROM bid_items WHERE item_id IN ({placeholders})",
+        ids,
+    )
+    removed = int(getattr(result, "rowcount", 0) or 0)
+
+    photos = DATA_DIR / "photos"
+    for item_id in ids:
+        for path in photos.glob(f"{item_id}.*"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    return removed
+
+
 def upsert_item(
     conn: sqlite3.Connection,
     *,

@@ -13,7 +13,7 @@ import httpx
 
 from prebidding.constants import DEFAULT_INITIAL_BID_CAD
 from prebidding.db import DATA_DIR
-from prebidding.services.admin import record_sync, upsert_item
+from prebidding.services.admin import delete_catalog_items, record_sync, upsert_item
 
 IMAGE_MIME_PREFIXES = ("image/",)
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"}
@@ -25,6 +25,7 @@ class DriveSyncResult:
     imported: int
     rejected: int
     updated: int
+    removed: int
     errors: list[str]
     folder_id: str
     sync_id: str | None = None
@@ -195,13 +196,23 @@ def sync_photos_from_drive(
     folder_id = extract_folder_id(folder_id)
     files = list_image_files(access_token, folder_id)
     photos_dir = DATA_DIR / "photos"
-    imported = updated = rejected = 0
+    imported = updated = rejected = removed = 0
     errors: list[str] = []
+    seen_ids: set[str] = set()
 
     for file in files:
         name = file.get("name") or "unnamed"
         try:
             item_id = item_id_from_filename(name)
+        except Exception as exc:  # noqa: BLE001
+            rejected += 1
+            errors.append(f"{name}: {exc}")
+            continue
+
+        # Track every Drive file id even if download fails, so a transient
+        # download error does not delete the catalog row.
+        seen_ids.add(item_id)
+        try:
             ext = Path(name).suffix.lower() or ".jpg"
             destination = photos_dir / f"{item_id}{ext}"
             download_file(access_token, file["id"], destination)
@@ -252,6 +263,15 @@ def sync_photos_from_drive(
             rejected += 1
             errors.append(f"{name}: {exc}")
 
+    # Drop local catalog rows whose photos were removed from the Drive folder.
+    existing_ids = [
+        row["item_id"]
+        for row in conn.execute("SELECT item_id FROM bid_items").fetchall()
+    ]
+    stale_ids = [item_id for item_id in existing_ids if item_id not in seen_ids]
+    if stale_ids:
+        removed = delete_catalog_items(conn, stale_ids)
+
     status = "Success" if rejected == 0 else ("Partial" if imported + updated else "Failed")
     sync_id = record_sync(
         conn,
@@ -265,6 +285,7 @@ def sync_photos_from_drive(
         imported=imported,
         updated=updated,
         rejected=rejected,
+        removed=removed,
         errors=errors,
         folder_id=folder_id,
         sync_id=sync_id,

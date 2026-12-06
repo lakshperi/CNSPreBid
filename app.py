@@ -167,6 +167,7 @@ def boot_sync_drive_photos() -> dict:
             "folder_id": folder_id,
             "imported": result.imported,
             "updated": result.updated,
+            "removed": result.removed,
             "rejected": result.rejected,
             "errors": result.errors[:5],
         }
@@ -962,6 +963,7 @@ def admin_page(conn, user: User) -> None:
             st.success(
                 f"Boot sync: folder `{boot.get('folder_id')}` · "
                 f"new {boot.get('imported', 0)}, updated {boot.get('updated', 0)}, "
+                f"removed {boot.get('removed', 0)}, "
                 f"rejected {boot.get('rejected', 0)}"
             )
             for err in boot.get("errors") or []:
@@ -1037,11 +1039,15 @@ def admin_page(conn, user: User) -> None:
                 )
             st.success(
                 f"Synced folder **{meta.get('name', folder_id)}** — "
-                f"new {result.imported}, updated {result.updated}, rejected {result.rejected}."
+                f"new {result.imported}, updated {result.updated}, "
+                f"removed {result.removed}, rejected {result.rejected}."
             )
             for err in result.errors[:10]:
                 st.warning(err)
-            if result.imported + result.updated == 0 and result.rejected == 0:
+            if (
+                result.imported + result.updated + result.removed == 0
+                and result.rejected == 0
+            ):
                 st.info(
                     "No image files found in that folder. "
                     "Upload `.jpg/.png` files named like `ITEM-101.jpg`."

@@ -44,7 +44,8 @@ def main() -> None:
     print(f"Syncing folder: {meta.get('name')} ({folder_id})")
     result = drive_sync.sync_photos_from_drive(conn, access_token=token, folder_id=folder_id)
     print(
-        f"Done. new={result.imported} updated={result.updated} rejected={result.rejected}"
+        f"Done. new={result.imported} updated={result.updated} "
+        f"removed={result.removed} rejected={result.rejected}"
     )
     for err in result.errors:
         print("  -", err)

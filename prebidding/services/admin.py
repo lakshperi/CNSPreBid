@@ -237,40 +237,62 @@ def reset_all_bids(
     reopen_closed_items: bool = True,
 ) -> dict[str, int]:
     """Delete every bid, keep bid audits. Optionally clear reservations and reopen items."""
-    with transaction(conn):
-        # Snapshot item_id onto audits so history remains readable after bids are removed.
-        conn.execute(
-            """
-            UPDATE bid_audits
-            SET item_id = (
-                SELECT b.item_id FROM bids b WHERE b.bid_id = bid_audits.bid_id
+    from prebidding.db import _migrate_bid_audits_preserve_history
+
+    # Ensure audits can outlive bids (Cloud DBs may still have the old FK).
+    _migrate_bid_audits_preserve_history(conn)
+
+    audit_cols = {
+        (row["name"] if isinstance(row, sqlite3.Row) else row[1])
+        for row in conn.execute("PRAGMA table_info(bid_audits)").fetchall()
+    }
+
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with transaction(conn):
+            if "item_id" in audit_cols:
+                conn.execute(
+                    """
+                    UPDATE bid_audits
+                    SET item_id = (
+                        SELECT b.item_id FROM bids b WHERE b.bid_id = bid_audits.bid_id
+                    )
+                    WHERE item_id IS NULL
+                    """
+                )
+            bids_cursor = conn.execute("DELETE FROM bids")
+            bids_deleted = int(getattr(bids_cursor, "rowcount", 0) or 0)
+            reservations_deleted = 0
+            if clear_reservations:
+                res_cursor = conn.execute("DELETE FROM reservations")
+                reservations_deleted = int(getattr(res_cursor, "rowcount", 0) or 0)
+            conn.execute(
+                "UPDATE sequence_counters SET value = 0 WHERE name = 'bid_sequence'"
             )
-            WHERE item_id IS NULL
-            """
-        )
-        bids_deleted = conn.execute("DELETE FROM bids").rowcount
-        reservations_deleted = 0
-        if clear_reservations:
-            reservations_deleted = conn.execute("DELETE FROM reservations").rowcount
-        conn.execute(
-            "UPDATE sequence_counters SET value = 0 WHERE name = 'bid_sequence'"
-        )
-        reopened = 0
-        if reopen_closed_items:
-            reopened = conn.execute(
-                """
-                UPDATE bid_items
-                SET status = 'Open'
-                WHERE status = 'Closed' AND published = 1
-                """
-            ).rowcount
-        audits_kept = conn.execute("SELECT COUNT(*) AS c FROM bid_audits").fetchone()["c"]
-        return {
-            "bids": int(bids_deleted or 0),
-            "audits_kept": int(audits_kept or 0),
-            "reservations": int(reservations_deleted or 0),
-            "reopened": int(reopened or 0),
-        }
+            reopened = 0
+            if reopen_closed_items:
+                reopen_cursor = conn.execute(
+                    """
+                    UPDATE bid_items
+                    SET status = 'Open'
+                    WHERE status = 'Closed' AND published = 1
+                    """
+                )
+                reopened = int(getattr(reopen_cursor, "rowcount", 0) or 0)
+            audits_row = conn.execute(
+                "SELECT COUNT(*) AS c FROM bid_audits"
+            ).fetchone()
+            audits_kept = int(
+                (audits_row["c"] if audits_row is not None else 0) or 0
+            )
+            return {
+                "bids": bids_deleted,
+                "audits_kept": audits_kept,
+                "reservations": reservations_deleted,
+                "reopened": reopened,
+            }
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def correct_bid(

@@ -908,19 +908,22 @@ def admin_page(conn, user: User) -> None:
             key="admin-reset-all-bids",
             disabled=confirm.strip() != "RESET",
         ):
-            result = admin.reset_all_bids(
-                conn,
-                clear_reservations=clear_reservations,
-                reopen_closed_items=reopen_items,
-            )
-            st.success(
-                f"Reset complete — bids removed {result['bids']}, "
-                f"audits kept {result['audits_kept']}, "
-                f"reservations {result['reservations']}, "
-                f"items re-opened {result['reopened']}."
-            )
-            st.session_state.pop("admin-reset-confirm", None)
-            st.rerun()
+            try:
+                result = admin.reset_all_bids(
+                    conn,
+                    clear_reservations=clear_reservations,
+                    reopen_closed_items=reopen_items,
+                )
+                st.success(
+                    f"Reset complete — bids removed {result['bids']}, "
+                    f"audits kept {result['audits_kept']}, "
+                    f"reservations {result['reservations']}, "
+                    f"items re-opened {result['reopened']}."
+                )
+                st.session_state.pop("admin-reset-confirm", None)
+                st.rerun()
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Reset failed: {exc}")
 
     with tab_audit:
         audits = admin.list_audits(conn)

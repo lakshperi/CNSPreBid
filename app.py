@@ -124,10 +124,15 @@ def get_connection():
     # No sample catalog — items come from Google Drive sync only.
     seed(force=False)
     from prebidding.seed import remove_legacy_seed_items
-    from prebidding.db import ensure_default_initial_bids
+    from prebidding.db import (
+        _migrate_bid_audits_preserve_history,
+        ensure_default_initial_bids,
+    )
 
     remove_legacy_seed_items(conn)
     ensure_default_initial_bids(conn)
+    # Re-run on every boot path so Cloud DBs created before this change catch up.
+    _migrate_bid_audits_preserve_history(conn)
     return conn
 
 

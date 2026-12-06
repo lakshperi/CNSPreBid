@@ -374,11 +374,31 @@ def cancel_bid(
 
 
 def list_audits(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    from prebidding.db import _migrate_bid_audits_preserve_history
+
+    # Cloud may still be on the pre-item_id audit schema until migration runs.
+    _migrate_bid_audits_preserve_history(conn)
+    audit_cols = {
+        (row["name"] if isinstance(row, sqlite3.Row) else row[1])
+        for row in conn.execute("PRAGMA table_info(bid_audits)").fetchall()
+    }
+    item_expr = (
+        "COALESCE(a.item_id, b.item_id) AS item_id"
+        if "item_id" in audit_cols
+        else "b.item_id AS item_id"
+    )
     rows = conn.execute(
-        """
-        SELECT a.*,
-               u.display_name AS administrator_name,
-               COALESCE(a.item_id, b.item_id) AS item_id
+        f"""
+        SELECT a.audit_id,
+               a.bid_id,
+               {item_expr},
+               a.action,
+               a.original_amount,
+               a.revised_amount,
+               a.reason,
+               a.administrator_id,
+               a.action_at,
+               u.display_name AS administrator_name
         FROM bid_audits a
         JOIN users u ON u.google_sub = a.administrator_id
         LEFT JOIN bids b ON b.bid_id = a.bid_id

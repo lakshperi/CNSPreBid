@@ -881,6 +881,45 @@ def admin_page(conn, user: User) -> None:
                     except BidError as exc:
                         st.error(str(exc))
 
+        st.divider()
+        st.subheader("Reset all bids")
+        st.warning(
+            "This permanently deletes every bid and bid-audit record. "
+            "Use this to start a fresh bidding round."
+        )
+        clear_reservations = st.checkbox(
+            "Also clear all reservations",
+            value=True,
+            key="admin-reset-clear-reservations",
+        )
+        reopen_items = st.checkbox(
+            "Re-open closed published items",
+            value=True,
+            key="admin-reset-reopen-items",
+        )
+        confirm = st.text_input(
+            'Type RESET to confirm',
+            key="admin-reset-confirm",
+            placeholder="RESET",
+        )
+        if st.button(
+            "Reset all bids now",
+            type="primary",
+            key="admin-reset-all-bids",
+            disabled=confirm.strip() != "RESET",
+        ):
+            result = admin.reset_all_bids(
+                conn,
+                clear_reservations=clear_reservations,
+                reopen_closed_items=reopen_items,
+            )
+            st.success(
+                f"Reset complete — bids {result['bids']}, audits {result['audits']}, "
+                f"reservations {result['reservations']}, items re-opened {result['reopened']}."
+            )
+            st.session_state.pop("admin-reset-confirm", None)
+            st.rerun()
+
     with tab_audit:
         audits = admin.list_audits(conn)
         st.dataframe(pd.DataFrame(audits), use_container_width=True, hide_index=True)

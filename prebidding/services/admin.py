@@ -230,6 +230,39 @@ def set_schedule(
     )
 
 
+def reset_all_bids(
+    conn: sqlite3.Connection,
+    *,
+    clear_reservations: bool = True,
+    reopen_closed_items: bool = True,
+) -> dict[str, int]:
+    """Delete every bid (and related audits). Optionally clear reservations and reopen items."""
+    with transaction(conn):
+        audits_deleted = conn.execute("DELETE FROM bid_audits").rowcount
+        bids_deleted = conn.execute("DELETE FROM bids").rowcount
+        reservations_deleted = 0
+        if clear_reservations:
+            reservations_deleted = conn.execute("DELETE FROM reservations").rowcount
+        conn.execute(
+            "UPDATE sequence_counters SET value = 0 WHERE name = 'bid_sequence'"
+        )
+        reopened = 0
+        if reopen_closed_items:
+            reopened = conn.execute(
+                """
+                UPDATE bid_items
+                SET status = 'Open'
+                WHERE status = 'Closed' AND published = 1
+                """
+            ).rowcount
+        return {
+            "bids": int(bids_deleted or 0),
+            "audits": int(audits_deleted or 0),
+            "reservations": int(reservations_deleted or 0),
+            "reopened": int(reopened or 0),
+        }
+
+
 def correct_bid(
     conn: sqlite3.Connection,
     *,

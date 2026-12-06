@@ -884,8 +884,8 @@ def admin_page(conn, user: User) -> None:
         st.divider()
         st.subheader("Reset all bids")
         st.warning(
-            "This permanently deletes every bid and bid-audit record. "
-            "Use this to start a fresh bidding round."
+            "This permanently deletes every bid so a new round can start. "
+            "Bid audit history is kept."
         )
         clear_reservations = st.checkbox(
             "Also clear all reservations",
@@ -914,8 +914,10 @@ def admin_page(conn, user: User) -> None:
                 reopen_closed_items=reopen_items,
             )
             st.success(
-                f"Reset complete — bids {result['bids']}, audits {result['audits']}, "
-                f"reservations {result['reservations']}, items re-opened {result['reopened']}."
+                f"Reset complete — bids removed {result['bids']}, "
+                f"audits kept {result['audits_kept']}, "
+                f"reservations {result['reservations']}, "
+                f"items re-opened {result['reopened']}."
             )
             st.session_state.pop("admin-reset-confirm", None)
             st.rerun()

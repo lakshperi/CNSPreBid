@@ -86,7 +86,8 @@ CREATE INDEX IF NOT EXISTS idx_bids_item_user ON bids(item_id, user_id);
 
 CREATE TABLE IF NOT EXISTS bid_audits (
     audit_id TEXT PRIMARY KEY,
-    bid_id TEXT NOT NULL REFERENCES bids(bid_id),
+    bid_id TEXT NOT NULL,
+    item_id TEXT,
     action TEXT NOT NULL CHECK (action IN ('Correct', 'Cancel')),
     original_amount REAL,
     revised_amount REAL,
@@ -229,6 +230,76 @@ def _clear_drive_import_descriptions(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_bid_audits_preserve_history(conn: sqlite3.Connection) -> None:
+    """Allow audits to outlive deleted bids (no FK on bid_id; keep item_id snapshot)."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='bid_audits'"
+    ).fetchone()
+    if row is None:
+        return
+    table_sql = row["sql"] if isinstance(row, sqlite3.Row) else row[0]
+    cols = {
+        (c["name"] if isinstance(c, sqlite3.Row) else c[1])
+        for c in conn.execute("PRAGMA table_info(bid_audits)").fetchall()
+    }
+    has_item_id = "item_id" in cols
+    needs_rebuild = bool(table_sql and "REFERENCES bids" in table_sql) or not has_item_id
+    if not needs_rebuild:
+        conn.execute(
+            """
+            UPDATE bid_audits
+            SET item_id = (
+                SELECT b.item_id FROM bids b WHERE b.bid_id = bid_audits.bid_id
+            )
+            WHERE item_id IS NULL
+            """
+        )
+        return
+
+    if not has_item_id:
+        conn.execute("ALTER TABLE bid_audits ADD COLUMN item_id TEXT")
+        conn.execute(
+            """
+            UPDATE bid_audits
+            SET item_id = (
+                SELECT b.item_id FROM bids b WHERE b.bid_id = bid_audits.bid_id
+            )
+            WHERE item_id IS NULL
+            """
+        )
+
+    if table_sql and "REFERENCES bids" in table_sql:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE bid_audits_hist_mig (
+                    audit_id TEXT PRIMARY KEY,
+                    bid_id TEXT NOT NULL,
+                    item_id TEXT,
+                    action TEXT NOT NULL CHECK (action IN ('Correct', 'Cancel')),
+                    original_amount REAL,
+                    revised_amount REAL,
+                    reason TEXT NOT NULL,
+                    administrator_id TEXT NOT NULL REFERENCES users(google_sub),
+                    action_at TEXT NOT NULL
+                );
+                INSERT INTO bid_audits_hist_mig (
+                    audit_id, bid_id, item_id, action, original_amount, revised_amount,
+                    reason, administrator_id, action_at
+                )
+                SELECT
+                    audit_id, bid_id, item_id, action, original_amount, revised_amount,
+                    reason, administrator_id, action_at
+                FROM bid_audits;
+                DROP TABLE bid_audits;
+                ALTER TABLE bid_audits_hist_mig RENAME TO bid_audits;
+                """
+            )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     conn.execute(
@@ -237,3 +308,4 @@ def init_db(conn: sqlite3.Connection) -> None:
     _migrate_bids_allow_rebids(conn)
     _migrate_fulfillment_mode(conn)
     _clear_drive_import_descriptions(conn)
+    _migrate_bid_audits_preserve_history(conn)

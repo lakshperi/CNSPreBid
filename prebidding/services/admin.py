@@ -236,9 +236,18 @@ def reset_all_bids(
     clear_reservations: bool = True,
     reopen_closed_items: bool = True,
 ) -> dict[str, int]:
-    """Delete every bid (and related audits). Optionally clear reservations and reopen items."""
+    """Delete every bid, keep bid audits. Optionally clear reservations and reopen items."""
     with transaction(conn):
-        audits_deleted = conn.execute("DELETE FROM bid_audits").rowcount
+        # Snapshot item_id onto audits so history remains readable after bids are removed.
+        conn.execute(
+            """
+            UPDATE bid_audits
+            SET item_id = (
+                SELECT b.item_id FROM bids b WHERE b.bid_id = bid_audits.bid_id
+            )
+            WHERE item_id IS NULL
+            """
+        )
         bids_deleted = conn.execute("DELETE FROM bids").rowcount
         reservations_deleted = 0
         if clear_reservations:
@@ -255,9 +264,10 @@ def reset_all_bids(
                 WHERE status = 'Closed' AND published = 1
                 """
             ).rowcount
+        audits_kept = conn.execute("SELECT COUNT(*) AS c FROM bid_audits").fetchone()["c"]
         return {
             "bids": int(bids_deleted or 0),
-            "audits": int(audits_deleted or 0),
+            "audits_kept": int(audits_kept or 0),
             "reservations": int(reservations_deleted or 0),
             "reopened": int(reopened or 0),
         }
@@ -287,13 +297,14 @@ def correct_bid(
         conn.execute(
             """
             INSERT INTO bid_audits(
-                audit_id, bid_id, action, original_amount, revised_amount,
+                audit_id, bid_id, item_id, action, original_amount, revised_amount,
                 reason, administrator_id, action_at
-            ) VALUES (?, ?, 'Correct', ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, 'Correct', ?, ?, ?, ?, ?)
             """,
             (
                 str(uuid.uuid4()),
                 bid_id,
+                bid["item_id"],
                 original,
                 float(revised_amount),
                 reason.strip(),
@@ -324,13 +335,14 @@ def cancel_bid(
         conn.execute(
             """
             INSERT INTO bid_audits(
-                audit_id, bid_id, action, original_amount, revised_amount,
+                audit_id, bid_id, item_id, action, original_amount, revised_amount,
                 reason, administrator_id, action_at
-            ) VALUES (?, ?, 'Cancel', ?, NULL, ?, ?, ?)
+            ) VALUES (?, ?, ?, 'Cancel', ?, NULL, ?, ?, ?)
             """,
             (
                 str(uuid.uuid4()),
                 bid_id,
+                bid["item_id"],
                 original,
                 reason.strip(),
                 administrator_id,
@@ -342,10 +354,12 @@ def cancel_bid(
 def list_audits(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT a.*, u.display_name AS administrator_name, b.item_id
+        SELECT a.*,
+               u.display_name AS administrator_name,
+               COALESCE(a.item_id, b.item_id) AS item_id
         FROM bid_audits a
         JOIN users u ON u.google_sub = a.administrator_id
-        JOIN bids b ON b.bid_id = a.bid_id
+        LEFT JOIN bids b ON b.bid_id = a.bid_id
         ORDER BY a.action_at DESC
         """
     ).fetchall()

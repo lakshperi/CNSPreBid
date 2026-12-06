@@ -136,12 +136,29 @@ def get_connection():
     return conn
 
 
+def _healthy_connection():
+    """Return a working DB connection, replacing a corrupted cached one if needed."""
+    import sqlite3
+
+    conn = get_connection()
+    try:
+        conn.execute("SELECT 1")
+        return conn
+    except sqlite3.Error:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        get_connection.clear()
+        return get_connection()
+
+
 @st.cache_resource
 def boot_sync_drive_photos() -> dict:
     """Pull Drive folder once per server boot when secrets include a refresh token."""
     from prebidding.services import drive_oauth, drive_sync
 
-    conn = get_connection()
+    conn = _healthy_connection()
     try:
         if not drive_oauth.drive_connected(st.secrets):
             return {"ok": False, "error": "No [drive] refresh_token in secrets"}
@@ -652,7 +669,12 @@ def _invalidate_admin_catalog_editor() -> None:
 
 def admin_page(conn, user: User) -> None:
     st.title("Administrator Dashboard")
-    bidding.apply_due_closures(conn)
+    try:
+        bidding.apply_due_closures(conn)
+    except BidError as exc:
+        st.warning(str(exc))
+        get_connection.clear()
+        st.rerun()
 
     tab_items, tab_bids, tab_audit, tab_sync, tab_report = st.tabs(
         ["Items", "Bid correction", "Audit", "Sync", "Winners"]
@@ -1097,8 +1119,8 @@ def admin_page(conn, user: User) -> None:
 
 
 def main() -> None:
-    conn = get_connection()
-    # Ensure Drive catalog is pulled once per boot (Cloud + local).
+    conn = _healthy_connection()
+    # Ensure Drive catalog is pulled once per server boot (Cloud + local).
     boot_sync_drive_photos()
     user = require_login(conn)
 

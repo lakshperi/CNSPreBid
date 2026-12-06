@@ -101,19 +101,26 @@ def leading_bid(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row | None:
 
 def apply_due_closures(conn: sqlite3.Connection) -> int:
     """Close Open items whose closing_at has passed (UTC ISO compare)."""
-    now = _now()
-    rows = conn.execute(
-        """
-        SELECT item_id FROM bid_items
-        WHERE status = 'Open' AND closing_at IS NOT NULL AND closing_at <= ?
-        """,
-        (now,),
-    ).fetchall()
+    now = str(_now())
+    try:
+        rows = conn.execute(
+            """
+            SELECT item_id FROM bid_items
+            WHERE status = 'Open' AND closing_at IS NOT NULL AND closing_at <= ?
+            """,
+            (now,),
+        ).fetchall()
+    except sqlite3.InterfaceError:
+        # Shared connection can become unusable under concurrent Streamlit access.
+        raise BidError(
+            "Database connection was reset. Refresh the page and try again."
+        ) from None
     closed = 0
     for row in rows:
+        item_id = str(row["item_id"])
         conn.execute(
             "UPDATE bid_items SET status = 'Closed' WHERE item_id = ?",
-            (row["item_id"],),
+            (item_id,),
         )
         conn.execute(
             """
@@ -133,7 +140,7 @@ def apply_due_closures(conn: sqlite3.Connection) -> int:
                 closed_at=excluded.closed_at,
                 closed_by_user_id=NULL
             """,
-            (row["item_id"], row["item_id"], row["item_id"], now, row["item_id"]),
+            (item_id, item_id, item_id, now, item_id),
         )
         closed += 1
     return closed

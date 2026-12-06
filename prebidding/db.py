@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 DB_PATH = DATA_DIR / "prebidding.db"
+_DB_LOCK = threading.RLock()
 
 
 def ensure_data_dir() -> None:
@@ -16,25 +18,51 @@ def ensure_data_dir() -> None:
     (DATA_DIR / "photos").mkdir(parents=True, exist_ok=True)
 
 
-def connect(db_path: Path | None = None) -> sqlite3.Connection:
+class LockedConnection:
+    """Serialize all SQLite use — Streamlit shares one connection across sessions."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        with _DB_LOCK:
+            return self._conn.execute(*args, **kwargs)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        with _DB_LOCK:
+            return self._conn.executescript(*args, **kwargs)
+
+    def close(self) -> None:
+        with _DB_LOCK:
+            self._conn.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+def connect(db_path: Path | None = None) -> LockedConnection:
     ensure_data_dir()
     path = db_path or DB_PATH
     conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
-    return conn
+    return LockedConnection(conn)
 
 
 @contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield conn
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
+def transaction(conn: LockedConnection | sqlite3.Connection) -> Iterator[LockedConnection | sqlite3.Connection]:
+    with _DB_LOCK:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
 
 
 SCHEMA = """

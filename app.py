@@ -383,10 +383,13 @@ def available_items(conn, user: User | None) -> None:
                         f"**Highest:** {money(summary['highest_bid'] or item['initial_bid_amount'])}  \n"
                         f"**Bids:** {summary['bid_count']}"
                     )
+                is_reserved = bool(summary.get("is_reserved"))
                 if st.button(
-                    "Open",
+                    "Reserved" if is_reserved else "Open",
                     key=f"open-{item['item_id']}",
                     use_container_width=True,
+                    disabled=is_reserved,
+                    help="This item is already reserved." if is_reserved else None,
                 ):
                     st.session_state["selected_item"] = item["item_id"]
                     st.session_state["view"] = "item_detail"

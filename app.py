@@ -636,6 +636,14 @@ def my_bids_page(conn, user: User) -> None:
         st.info("You have no active reservations.")
 
 
+def _invalidate_admin_catalog_editor() -> None:
+    """Force the Items tab data_editor to reload after Drive sync or bulk changes."""
+    st.session_state["catalog_rev"] = int(st.session_state.get("catalog_rev", 0)) + 1
+    for key in list(st.session_state.keys()):
+        if str(key).startswith("admin-catalog-editor"):
+            del st.session_state[key]
+
+
 def admin_page(conn, user: User) -> None:
     st.title("Administrator Dashboard")
     bidding.apply_due_closures(conn)
@@ -1033,6 +1041,9 @@ def admin_page(conn, user: User) -> None:
                     "No image files found in that folder. "
                     "Upload `.jpg/.png` files named like `ITEM-101.jpg`."
                 )
+            # Items tab uses st.data_editor session state; bust it so new Drive rows appear.
+            _invalidate_admin_catalog_editor()
+            boot_sync_drive_photos.clear()
 
         if connect_and_sync and not on_cloud:
             try:
@@ -1048,7 +1059,6 @@ def admin_page(conn, user: User) -> None:
         if sync_only:
             try:
                 _run_sync(folder_input)
-                boot_sync_drive_photos.clear()
                 st.rerun()
             except (drive_sync.DriveSyncError, drive_oauth.DriveAuthError) as exc:
                 st.error(str(exc))
